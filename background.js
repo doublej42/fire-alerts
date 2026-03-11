@@ -1,24 +1,34 @@
-const FEED_BASE_URL = "https://www.nanaimo.ca/fire-rescue-incidents/rss";
-const CHECK_ALARM_NAME = "checkFireIncidents";
+const FIRE_FEED_BASE_URL = "https://www.nanaimo.ca/fire-rescue-incidents/rss";
+const FOODTRUCK_FEED_BASE_URL = "https://www.nanaimo.ca/foodtruck/json";
+const FOODTRUCK_FALLBACK_URL = "https://www.nanaimo.ca/food-trucks";
+
+const CHECK_ALARM_NAME = "checkAlerts";
 const CHECK_PERIOD_MINUTES = 1;
 const FETCH_TIMEOUT_MS = 10000;
 
 const SETTINGS_KEY = "selectedTypeIds";
+const SELECTED_PARKS_KEY = "selectedParkIds";
+const FOODTRUCK_ENABLED_KEY = "foodTruckAlertsEnabled";
+
 const SEEN_IDS_KEY = "seenIncidentIds";
 const INITIALIZED_KEY = "initialBootstrapDone";
 const NOTIFICATION_LINKS_KEY = "notificationLinks";
+const FOODTRUCK_SNAPSHOTS_KEY = "foodTruckSnapshotsByPark";
+
 const LAST_CHECK_KEY = "lastCheckAt";
 const LAST_MATCH_KEY = "lastMatchedIncident";
 
 const ALL_TYPE_ID = 0;
 const TYPE_IDS = [0, 1, 2, 3, 11, 4, 5, 12, 6, 7, 8, 10, 9];
+const PARK_IDS = [56, 72, 245, 9, 50, 158, 259, 257, 129, 32];
+
 const MAX_SEEN_IDS = 5000;
-const MAX_NOTIFICATION_LINKS = 100;
-const BUILD_MARKER = "1.0.1-no-domparser";
+const MAX_NOTIFICATION_LINKS = 200;
+const BUILD_MARKER = "1.1.0-foodtruck-alerts";
 
 let isPolling = false;
 
-console.info("Nanaimo Fire Alerts worker loaded", BUILD_MARKER);
+console.info("Nanaimo Alerts worker loaded", BUILD_MARKER);
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   await ensureSettings();
@@ -26,6 +36,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 
   if (details.reason === "install") {
     await bootstrapFirstInstall();
+    await bootstrapFoodTruckSnapshot();
   }
 });
 
@@ -38,7 +49,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== CHECK_ALARM_NAME) {
     return;
   }
-  await pollForNewIncidents();
+  await pollForUpdates();
 });
 
 chrome.notifications.onClicked.addListener(async (notificationId) => {
@@ -54,11 +65,31 @@ chrome.notifications.onClicked.addListener(async (notificationId) => {
 });
 
 async function ensureSettings() {
-  const existing = await chrome.storage.local.get([SETTINGS_KEY]);
-  const selected = normalizeTypeSelection(existing[SETTINGS_KEY]);
+  const existing = await chrome.storage.local.get([
+    SETTINGS_KEY,
+    SELECTED_PARKS_KEY,
+    FOODTRUCK_ENABLED_KEY
+  ]);
+
+  const selectedTypes = normalizeTypeSelection(existing[SETTINGS_KEY]);
+  const selectedParks = normalizeParkSelection(existing[SELECTED_PARKS_KEY]);
+  const foodAlertsEnabled =
+    typeof existing[FOODTRUCK_ENABLED_KEY] === "boolean" ? existing[FOODTRUCK_ENABLED_KEY] : true;
+
+  const patch = {};
 
   if (!Array.isArray(existing[SETTINGS_KEY])) {
-    await chrome.storage.local.set({ [SETTINGS_KEY]: selected });
+    patch[SETTINGS_KEY] = selectedTypes;
+  }
+  if (!Array.isArray(existing[SELECTED_PARKS_KEY])) {
+    patch[SELECTED_PARKS_KEY] = selectedParks;
+  }
+  if (typeof existing[FOODTRUCK_ENABLED_KEY] !== "boolean") {
+    patch[FOODTRUCK_ENABLED_KEY] = foodAlertsEnabled;
+  }
+
+  if (Object.keys(patch).length > 0) {
+    await chrome.storage.local.set(patch);
   }
 }
 
@@ -78,8 +109,7 @@ async function bootstrapFirstInstall() {
   try {
     const snapshot = await fetchAndMergeIncidents();
     if (snapshot.length > 0) {
-      const latest = snapshot[0];
-      await createIncidentNotification(latest, true);
+      await createIncidentNotification(snapshot[0]);
     }
 
     await markSeen(snapshot.map((item) => item.identity));
@@ -89,7 +119,15 @@ async function bootstrapFirstInstall() {
   }
 }
 
-async function pollForNewIncidents() {
+async function bootstrapFoodTruckSnapshot() {
+  try {
+    await pollFoodTruckChanges(true);
+  } catch (error) {
+    console.error("Food truck bootstrap failed", error);
+  }
+}
+
+async function pollForUpdates() {
   if (isPolling) {
     return;
   }
@@ -97,25 +135,10 @@ async function pollForNewIncidents() {
   isPolling = true;
 
   try {
-    const storage = await chrome.storage.local.get([INITIALIZED_KEY]);
-    if (!storage[INITIALIZED_KEY]) {
-      await bootstrapFirstInstall();
-      return;
-    }
+    await pollForNewIncidents();
+    await pollFoodTruckChanges(false);
 
-    const incidents = await fetchAndMergeIncidents();
-    const newIncidents = await filterNewIncidents(incidents);
-
-    for (const incident of newIncidents) {
-      await createIncidentNotification(incident, false);
-    }
-
-    await markSeen(newIncidents.map((item) => item.identity));
-
-    await chrome.storage.local.set({
-      [LAST_CHECK_KEY]: new Date().toISOString(),
-      [LAST_MATCH_KEY]: newIncidents[0] || null
-    });
+    await chrome.storage.local.set({ [LAST_CHECK_KEY]: new Date().toISOString() });
   } catch (error) {
     console.error("Polling failed", error);
   } finally {
@@ -123,16 +146,93 @@ async function pollForNewIncidents() {
   }
 }
 
+async function pollForNewIncidents() {
+  const storage = await chrome.storage.local.get([INITIALIZED_KEY]);
+  if (!storage[INITIALIZED_KEY]) {
+    await bootstrapFirstInstall();
+    return;
+  }
+
+  const incidents = await fetchAndMergeIncidents();
+  const newIncidents = await filterNewIncidents(incidents);
+
+  for (const incident of newIncidents) {
+    await createIncidentNotification(incident);
+  }
+
+  await markSeen(newIncidents.map((item) => item.identity));
+
+  await chrome.storage.local.set({
+    [LAST_MATCH_KEY]: newIncidents[0] || null
+  });
+}
+
+async function pollFoodTruckChanges(isBootstrap) {
+  const settings = await chrome.storage.local.get([
+    FOODTRUCK_ENABLED_KEY,
+    SELECTED_PARKS_KEY,
+    FOODTRUCK_SNAPSHOTS_KEY
+  ]);
+
+  const enabled =
+    typeof settings[FOODTRUCK_ENABLED_KEY] === "boolean" ? settings[FOODTRUCK_ENABLED_KEY] : true;
+
+  if (!enabled) {
+    return;
+  }
+
+  const selectedParks = normalizeParkSelection(settings[SELECTED_PARKS_KEY]);
+  const storedSnapshots = settings[FOODTRUCK_SNAPSHOTS_KEY] || {};
+  const nextSnapshots = {};
+
+  for (const parkId of selectedParks) {
+    let currentBookings;
+    try {
+      currentBookings = await fetchFoodTruckBookings(parkId);
+    } catch (error) {
+      console.error("Food truck fetch failed", parkId, error);
+      if (storedSnapshots[String(parkId)]) {
+        nextSnapshots[String(parkId)] = storedSnapshots[String(parkId)];
+      }
+      continue;
+    }
+
+    const currentMap = Object.fromEntries(currentBookings.map((booking) => [booking.key, booking]));
+    const previousMap = storedSnapshots[String(parkId)] || null;
+
+    if (!previousMap) {
+      nextSnapshots[String(parkId)] = currentMap;
+      continue;
+    }
+
+    const addedKeys = Object.keys(currentMap).filter((key) => !Object.prototype.hasOwnProperty.call(previousMap, key));
+    const deletedKeys = Object.keys(previousMap).filter((key) => !Object.prototype.hasOwnProperty.call(currentMap, key));
+
+    if (!isBootstrap) {
+      for (const key of addedKeys) {
+        await createFoodTruckNotification("added", currentMap[key]);
+      }
+
+      for (const key of deletedKeys) {
+        await createFoodTruckNotification("deleted", previousMap[key]);
+      }
+    }
+
+    nextSnapshots[String(parkId)] = currentMap;
+  }
+
+  await chrome.storage.local.set({ [FOODTRUCK_SNAPSHOTS_KEY]: nextSnapshots });
+}
+
 async function fetchAndMergeIncidents() {
   const selectedTypes = await getSelectedTypes();
-  const urls = buildFeedUrls(selectedTypes);
+  const urls = buildFireFeedUrls(selectedTypes);
 
   const fetchResults = await Promise.all(
     urls.map(async (url) => {
       try {
-        return await fetchFeed(url);
+        return await fetchFireFeed(url);
       } catch (error) {
-        // Log the error but continue processing other feeds
         console.error("Feed fetch failed", url, error);
         return [];
       }
@@ -178,15 +278,27 @@ function normalizeTypeSelection(value) {
   return Array.from(new Set(valid));
 }
 
-function buildFeedUrls(selectedTypes) {
-  if (selectedTypes.includes(ALL_TYPE_ID)) {
-    return [FEED_BASE_URL];
+function normalizeParkSelection(value) {
+  if (!Array.isArray(value) || value.length === 0) {
+    return [...PARK_IDS];
   }
 
-  return selectedTypes.map((typeId) => `${FEED_BASE_URL}?TypeId=${typeId}`);
+  const valid = value
+    .map((entry) => Number(entry))
+    .filter((entry) => PARK_IDS.includes(entry));
+
+  return valid.length > 0 ? Array.from(new Set(valid)) : [...PARK_IDS];
 }
 
-async function fetchFeed(url) {
+function buildFireFeedUrls(selectedTypes) {
+  if (selectedTypes.includes(ALL_TYPE_ID)) {
+    return [FIRE_FEED_BASE_URL];
+  }
+
+  return selectedTypes.map((typeId) => `${FIRE_FEED_BASE_URL}?TypeId=${typeId}`);
+}
+
+async function fetchFireFeed(url) {
   const response = await fetchWithTimeout(url, FETCH_TIMEOUT_MS);
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} for ${url}`);
@@ -221,6 +333,56 @@ async function fetchFeed(url) {
   }
 
   return incidents;
+}
+
+async function fetchFoodTruckBookings(parkId) {
+  const url = `${FOODTRUCK_FEED_BASE_URL}?ParkId=${parkId}`;
+  const response = await fetchWithTimeout(url, FETCH_TIMEOUT_MS);
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} for ${url}`);
+  }
+
+  const payload = await response.json();
+  const features = Array.isArray(payload.features) ? payload.features : [];
+
+  return features
+    .map((feature) => toFoodTruckBooking(feature, parkId))
+    .filter(Boolean);
+}
+
+function toFoodTruckBooking(feature, parkId) {
+  const properties = feature?.properties || {};
+  const id = properties.Id;
+
+  if (id === undefined || id === null) {
+    return null;
+  }
+
+  const truckName = String(properties.TruckName || "").trim();
+  const restriction = String(properties.Restriction || "").trim();
+  const typeOfBooking = String(properties.TypeOfBooking || "").trim();
+  const parkName = String(properties.Park || "").trim() || `Park ${parkId}`;
+  const date = String(properties.Date || "").trim();
+  const time = String(properties.Time || "").trim();
+  const link =
+    String(properties.RestrictionLink || "").trim() ||
+    String(properties.TruckWebsite || "").trim() ||
+    FOODTRUCK_FALLBACK_URL;
+
+  const bookingLabel =
+    truckName || restriction || typeOfBooking || "Food Truck Booking";
+
+  return {
+    key: `park-${parkId}-booking-${id}`,
+    id: Number(id),
+    parkId,
+    parkName,
+    bookingLabel,
+    date,
+    time,
+    link
+  };
 }
 
 async function fetchWithTimeout(url, timeoutMs) {
@@ -308,8 +470,8 @@ async function markSeen(identities) {
   await chrome.storage.local.set({ [SEEN_IDS_KEY]: pruned });
 }
 
-async function createIncidentNotification(incident, isSample) {
-  const titlePrefix = isSample ? "Sample Fire Incident" : "New Fire Incident";
+async function createIncidentNotification(incident) {
+  const titlePrefix = "New Fire Incident";
   const message = trimText(incident.title, 170);
   const whenText = new Date(incident.updatedAtMs).toLocaleString();
 
@@ -325,6 +487,27 @@ async function createIncidentNotification(incident, isSample) {
   });
 
   await rememberNotificationLink(notificationId, incident.link);
+}
+
+async function createFoodTruckNotification(changeType, booking) {
+  const verb = changeType === "deleted" ? "Deleted" : "New";
+  const title = `${verb} Food Truck Booking`;
+  const details = [booking.bookingLabel, booking.parkName, booking.date, booking.time]
+    .filter((part) => part && String(part).trim().length > 0)
+    .join(" | ");
+
+  const notificationId = `foodtruck-${changeType}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  await chrome.notifications.create(notificationId, {
+    type: "basic",
+    iconUrl: "icons/icon128.png",
+    title,
+    message: trimText(details || "Food truck booking updated", 170),
+    contextMessage: `Park ${booking.parkId}`,
+    priority: 1
+  });
+
+  await rememberNotificationLink(notificationId, booking.link || FOODTRUCK_FALLBACK_URL);
 }
 
 async function rememberNotificationLink(notificationId, link) {

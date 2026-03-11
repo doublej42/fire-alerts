@@ -1,4 +1,7 @@
-const SETTINGS_KEY = "selectedTypeIds";
+const FIRE_TYPES_KEY = "selectedTypeIds";
+const SELECTED_PARKS_KEY = "selectedParkIds";
+const FOODTRUCK_ENABLED_KEY = "foodTruckAlertsEnabled";
+
 const ALL_TYPE_ID = 0;
 
 const TYPE_OPTIONS = [
@@ -17,10 +20,26 @@ const TYPE_OPTIONS = [
   { id: 9, label: "Structure Fire" }
 ];
 
-const form = document.getElementById("typeForm");
+const PARK_OPTIONS = [
+  { id: 56, label: "Bowen Park" },
+  { id: 72, label: "Departure Bay Centennial Park" },
+  { id: 245, label: "Diana Krall Plaza" },
+  { id: 9, label: "Harewood Centennial Park" },
+  { id: 50, label: "Maffeo Sutton Park" },
+  { id: 158, label: "May Richards Bennett Pioneer Park" },
+  { id: 259, label: "Merle Logan Field" },
+  { id: 257, label: "Oliver Woods Park" },
+  { id: 129, label: "Pipers Lagoon Park" },
+  { id: 32, label: "Westwood Lake Park" }
+];
+
+const typeForm = document.getElementById("typeForm");
+const parkForm = document.getElementById("parkForm");
+const foodEnabledInput = document.getElementById("foodEnabled");
 const saveButton = document.getElementById("save");
-const selectAllButton = document.getElementById("selectAll");
-const clearAllButton = document.getElementById("clearAll");
+const fireAllButton = document.getElementById("fireAll");
+const parksAllButton = document.getElementById("parksAll");
+const parksNoneButton = document.getElementById("parksNone");
 const statusNode = document.getElementById("status");
 
 init().catch((error) => {
@@ -29,60 +48,63 @@ init().catch((error) => {
 });
 
 async function init() {
-  renderTypeOptions();
-  await loadSavedSelection();
+  renderCheckboxes(typeForm, TYPE_OPTIONS, "typeId", "type");
+  renderCheckboxes(parkForm, PARK_OPTIONS, "parkId", "park");
+  await loadSettings();
 
-  form.addEventListener("change", onFormChange);
-  saveButton.addEventListener("click", saveSelection);
-  selectAllButton.addEventListener("click", () => setSelection([ALL_TYPE_ID]));
-  clearAllButton.addEventListener("click", () => {
-    setSelection([ALL_TYPE_ID]);
-    setStatus("Type filters reset to All.");
-  });
+  typeForm.addEventListener("change", onFireTypeChange);
+  saveButton.addEventListener("click", saveSettings);
+
+  fireAllButton.addEventListener("click", () => setFireSelection([ALL_TYPE_ID]));
+  parksAllButton.addEventListener("click", () => setParkSelection(getAllParkIds()));
+  parksNoneButton.addEventListener("click", () => setParkSelection([]));
 }
 
-function renderTypeOptions() {
-  const html = TYPE_OPTIONS.map((option) => {
-    const id = `type-${option.id}`;
-    return `
-      <label for="${id}">
-        <input type="checkbox" id="${id}" name="typeId" value="${option.id}" />
-        ${option.label}
-      </label>
-    `;
-  }).join("");
-
-  form.innerHTML = html;
+function renderCheckboxes(form, options, inputName, idPrefix) {
+  form.innerHTML = options
+    .map((option) => {
+      const id = `${idPrefix}-${option.id}`;
+      return `
+        <label for="${id}">
+          <input type="checkbox" id="${id}" name="${inputName}" value="${option.id}" />
+          ${option.label}
+        </label>
+      `;
+    })
+    .join("");
 }
 
-async function loadSavedSelection() {
-  const storage = await chrome.storage.local.get([SETTINGS_KEY]);
-  const selected = normalizeSelection(storage[SETTINGS_KEY]);
-  setSelection(selected);
+async function loadSettings() {
+  const storage = await chrome.storage.local.get([FIRE_TYPES_KEY, SELECTED_PARKS_KEY, FOODTRUCK_ENABLED_KEY]);
+
+  setFireSelection(normalizeFireSelection(storage[FIRE_TYPES_KEY]));
+  setParkSelection(normalizeParkSelection(storage[SELECTED_PARKS_KEY]));
+  foodEnabledInput.checked =
+    typeof storage[FOODTRUCK_ENABLED_KEY] === "boolean" ? storage[FOODTRUCK_ENABLED_KEY] : true;
 }
 
-function onFormChange(event) {
+function onFireTypeChange(event) {
   const changedValue = Number(event.target.value);
-  const selected = getCurrentSelection();
+  const selected = getCheckedValues(typeForm, "typeId");
 
   if (changedValue === ALL_TYPE_ID && selected.includes(ALL_TYPE_ID)) {
-    setSelection([ALL_TYPE_ID]);
+    setFireSelection([ALL_TYPE_ID]);
     return;
   }
 
   if (changedValue !== ALL_TYPE_ID && selected.includes(changedValue)) {
-    setSelection(selected.filter((id) => id !== ALL_TYPE_ID));
+    setFireSelection(selected.filter((id) => id !== ALL_TYPE_ID));
     return;
   }
 
   if (selected.length === 0) {
-    setSelection([ALL_TYPE_ID]);
+    setFireSelection([ALL_TYPE_ID]);
   }
 }
 
-function getCurrentSelection() {
+function getCheckedValues(form, inputName) {
   const selected = [];
-  const inputs = form.querySelectorAll("input[name='typeId']");
+  const inputs = form.querySelectorAll(`input[name='${inputName}']`);
 
   for (const input of inputs) {
     if (input.checked) {
@@ -90,20 +112,28 @@ function getCurrentSelection() {
     }
   }
 
-  return normalizeSelection(selected);
+  return selected;
 }
 
-function setSelection(typeIds) {
-  const selected = new Set(normalizeSelection(typeIds));
-  const inputs = form.querySelectorAll("input[name='typeId']");
+function setFireSelection(typeIds) {
+  const normalized = new Set(normalizeFireSelection(typeIds));
+  const inputs = typeForm.querySelectorAll("input[name='typeId']");
 
   for (const input of inputs) {
-    const typeId = Number(input.value);
-    input.checked = selected.has(typeId);
+    input.checked = normalized.has(Number(input.value));
   }
 }
 
-function normalizeSelection(typeIds) {
+function setParkSelection(parkIds) {
+  const normalized = new Set(normalizeParkSelection(parkIds));
+  const inputs = parkForm.querySelectorAll("input[name='parkId']");
+
+  for (const input of inputs) {
+    input.checked = normalized.has(Number(input.value));
+  }
+}
+
+function normalizeFireSelection(typeIds) {
   if (!Array.isArray(typeIds) || typeIds.length === 0) {
     return [ALL_TYPE_ID];
   }
@@ -120,23 +150,44 @@ function normalizeSelection(typeIds) {
   return normalized.length > 0 ? Array.from(new Set(normalized)) : [ALL_TYPE_ID];
 }
 
-async function saveSelection() {
+function normalizeParkSelection(parkIds) {
+  const validIds = new Set(PARK_OPTIONS.map((entry) => entry.id));
+
+  if (!Array.isArray(parkIds)) {
+    return getAllParkIds();
+  }
+
+  return Array.from(new Set(parkIds.map((entry) => Number(entry)).filter((entry) => validIds.has(entry))));
+}
+
+function getAllParkIds() {
+  return PARK_OPTIONS.map((entry) => entry.id);
+}
+
+async function saveSettings() {
   try {
-    const selected = getCurrentSelection();
-    await chrome.storage.local.set({ [SETTINGS_KEY]: selected });
-    setStatus(`Saved ${formatSelection(selected)}.`);
+    const fireTypes = normalizeFireSelection(getCheckedValues(typeForm, "typeId"));
+    const foodEnabled = Boolean(foodEnabledInput.checked);
+
+    let parks = normalizeParkSelection(getCheckedValues(parkForm, "parkId"));
+    if (foodEnabled && parks.length === 0) {
+      parks = getAllParkIds();
+      setParkSelection(parks);
+    }
+
+    await chrome.storage.local.set({
+      [FIRE_TYPES_KEY]: fireTypes,
+      [FOODTRUCK_ENABLED_KEY]: foodEnabled,
+      [SELECTED_PARKS_KEY]: parks
+    });
+
+    const fireText = fireTypes.includes(ALL_TYPE_ID) ? "all fire types" : `${fireTypes.length} fire type(s)`;
+    const foodText = foodEnabled ? `${parks.length} park(s)` : "disabled";
+    setStatus(`Saved: ${fireText}, food truck alerts ${foodText}.`);
   } catch (error) {
     console.error("Save failed", error);
     setStatus("Failed to save settings.", true);
   }
-}
-
-function formatSelection(selected) {
-  if (selected.includes(ALL_TYPE_ID)) {
-    return "All incidents";
-  }
-
-  return `${selected.length} selected type(s)`;
 }
 
 function setStatus(text, isError = false) {

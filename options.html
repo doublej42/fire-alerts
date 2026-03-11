@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Nanaimo Fire Alerts Settings</title>
+    <title>Nanaimo Alert Settings</title>
     <style>
       :root {
         color-scheme: light;
@@ -29,7 +29,7 @@
       }
 
       .wrap {
-        max-width: 760px;
+        max-width: 860px;
         margin: 24px auto;
         padding: 0 16px;
       }
@@ -47,16 +47,27 @@
         font-size: 1.6rem;
       }
 
+      h2 {
+        margin: 20px 0 10px;
+        font-size: 1.15rem;
+      }
+
       p {
         margin: 0;
         color: var(--muted);
+      }
+
+      .section {
+        border-top: 1px solid var(--border);
+        margin-top: 18px;
+        padding-top: 12px;
       }
 
       .actions {
         display: flex;
         gap: 10px;
         flex-wrap: wrap;
-        margin: 18px 0;
+        margin: 14px 0;
       }
 
       button {
@@ -72,8 +83,7 @@
         color: #fff;
       }
 
-      #selectAll,
-      #clearAll {
+      .subbutton {
         background: #eef2f7;
         color: var(--ink);
       }
@@ -91,6 +101,10 @@
         padding: 7px 0;
       }
 
+      .toggle {
+        margin-top: 6px;
+      }
+
       #status {
         min-height: 22px;
         margin-top: 14px;
@@ -98,33 +112,45 @@
       }
 
       .hint {
-        margin-top: 10px;
+        margin-top: 8px;
         font-size: 0.92rem;
-      }
-
-      @media (max-width: 600px) {
-        .card {
-          border-radius: 12px;
-        }
       }
     </style>
   </head>
   <body>
     <main class="wrap">
       <section class="card">
-        <h1>Nanaimo Fire Alert Filters</h1>
-        <p>Pick one or more incident types. Alerts are checked every minute.</p>
+        <h1>Nanaimo Alert Filters</h1>
+        <p>Checks every minute for new fire incidents and food truck booking changes.</p>
 
         <div class="actions">
-          <button id="save" type="button">Save Filters</button>
-          <button id="selectAll" type="button">All Incidents</button>
-          <button id="clearAll" type="button">Clear Specific Types</button>
+          <button id="save" type="button">Save Settings</button>
         </div>
 
-        <form id="typeForm" class="grid"></form>
+        <div class="section">
+          <h2>Fire Incident Types</h2>
+          <div class="actions">
+            <button id="fireAll" type="button" class="subbutton">All Incidents</button>
+          </div>
+          <form id="typeForm" class="grid"></form>
+          <p class="hint">Selecting "All" turns off fire type filtering.</p>
+        </div>
+
+        <div class="section">
+          <h2>Food Truck Alerts</h2>
+          <label class="toggle" for="foodEnabled">
+            <input type="checkbox" id="foodEnabled" />
+            Enable food truck booking alerts (new and deleted)
+          </label>
+          <div class="actions">
+            <button id="parksAll" type="button" class="subbutton">Select All Parks</button>
+            <button id="parksNone" type="button" class="subbutton">Clear Parks</button>
+          </div>
+          <form id="parkForm" class="grid"></form>
+          <p class="hint">At least one park is required when food truck alerts are enabled.</p>
+        </div>
 
         <div id="status" aria-live="polite"></div>
-        <p class="hint">Tip: selecting "All" turns off type filtering.</p>
       </section>
     </main>
 

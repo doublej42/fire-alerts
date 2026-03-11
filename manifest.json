@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Nanaimo Fire Alerts",
-  "version": "1.0.1",
-  "description": "Alerts you when new Nanaimo fire incidents are posted.",
+  "name": "Nanaimo Fire and Food Truck Alerts",
+  "version": "1.1.0",
+  "description": "Alerts you when new Nanaimo fire incidents and food truck booking changes are posted.",
   "permissions": ["alarms", "notifications", "storage"],
   "host_permissions": ["https://www.nanaimo.ca/*"],
   "background": {
@@ -10,7 +10,7 @@
   },
   "options_page": "options.html",
   "action": {
-    "default_title": "Nanaimo Fire Alerts",
+    "default_title": "Nanaimo Fire and Food Truck Alerts",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
